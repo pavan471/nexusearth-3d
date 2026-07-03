@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NexusEarth 3D - Climate & Transit Hub</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.115/Build/Cesium/Cesium.js"></script>
+    <link href="https://cesium.com/downloads/cesiumjs/releases/1.115/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    <style>
+        html, body, #cesiumContainer {
+            width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
+            background-color: #000;
+        }
+        #rainCanvas {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+        }
+    </style>
+</head>
+<body class="text-white font-sans">
+
+    <canvas id="rainCanvas"></canvas>
+
+    <div id="cesiumContainer"></div>
+
+    <div class="absolute top-4 left-4 right-4 z-20 flex flex-col md:flex-row justify-between gap-4 pointer-events-none">
+        <div class="bg-slate-900/80 backdrop-blur-md p-4 rounded-xl border border-slate-700/50 shadow-2xl pointer-events-auto flex items-center gap-3">
+            <div class="w-3 h-3 bg-emerald-500 rounded-full animate-pulse"></div>
+            <div>
+                <h1 class="text-lg font-bold tracking-wide bg-gradient-to-r reduction-layer from-cyan-400 to-blue-500 bg-clip-text text-transparent">NexusEarth 3D</h1>
+                <p class="text-xs text-slate-400">Simultaneous Transit & Climate Layering</p>
+            </div>
+        </div>
+
+        <div class="bg-slate-900/80 backdrop-blur-md p-2 rounded-xl border border-slate-700/50 shadow-2xl pointer-events-auto flex gap-1 self-start">
+            <button onclick="switchProvider('google')" id="btn-google" class="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white transition-all">Google Maps (3D)</button>
+            <button onclick="switchProvider('mappls')" id="btn-mappls" class="px-4 py-2 text-xs font-semibold rounded-lg text-slate-300 hover:bg-slate-800 transition-all">Mappls India</button>
+            <button onclick="switchProvider('ventusky')" id="btn-ventusky" class="px-4 py-2 text-xs font-semibold rounded-lg text-slate-300 hover:bg-slate-800 transition-all">Ventusky (Climate)</button>
+        </div>
+    </div>
+
+    <div class="absolute right-4 top-24 z-20 bg-slate-900/80 backdrop-blur-md p-4 rounded-xl border border-slate-700/50 shadow-2xl w-64 flex flex-col gap-4">
+        <h3 class="text-sm font-bold text-slate-300 uppercase tracking-wider">Atmospheric Layers</h3>
+        
+        <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-slate-200">Interactive 3D Clouds</span>
+            <input type="checkbox" id="cloudToggle" checked class="sr-only peer">
+            <div class="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500 relative"></div>
+        </label>
+
+        <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-slate-200">Dynamic Rain FX</span>
+            <input type="checkbox" id="rainToggle" checked class="sr-only peer">
+            <div class="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-500 relative"></div>
+        </label>
+
+        <hr class="border-slate-700/50 my-1">
+        
+        <h3 class="text-sm font-bold text-slate-300 uppercase tracking-wider">Live Transit Simulator</h3>
+        <div class="text-xs text-slate-400 bg-slate-950/50 p-2 rounded border border-slate-800">
+            <div class="flex justify-between mb-1"><span>🟢 Flight Tracks:</span> <span class="font-mono text-emerald-400">Active</span></div>
+            <div class="flex justify-between"><span>🚊 Ground Grid:</span> <span class="font-mono text-cyan-400">Streaming</span></div>
+        </div>
+
+        <button onclick="diveToCurrentLocation()" class="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-bold py-2.5 px-4 rounded-lg text-sm shadow-lg transition-all transform active:scale-95 flex items-center justify-center gap-2">
+            📍 Jump Into My Location
+        </button>
+    </div>
+
+    <script>
+        // --- 1. Initialize Cesium 3D Globe Engine ---
+        // Note: For custom private deployment, replace with your access token.
+        Cesium.Ion.defaultAccessToken = ''; 
+
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+            imageryProvider: new Cesium.ArcGisMapServerImageryProvider({
+                url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
+            }),
+            terrainProvider: Cesium.createWorldTerrain(),
+            baseLayerPicker: false,
+            geocoder: true,
+            timeline: false,
+            animation: false,
+            sceneModePicker: true,
+            navigationHelpButton: false,
+            homeButton: true
+        });
+
+        // Enable atmospheric lighting and fog shading
+        viewer.scene.globe.enableLighting = true;
+        viewer.scene.fog.enabled = true;
+        viewer.scene.fog.density = 0.0002;
+
+        // --- 2. Add Simulated Live Transit Stream (3D Moving Vectors) ---
+        const transitDataSource = new Cesium.CustomDataSource('transit');
+        viewer.dataSources.add(transitDataSource);
+
+        function generateSimulatedTransit() {
+            // Generate active transit signals around primary geographic hubs
+            const hubs = [
+                {lat: 28.6139, lon: 77.2090, name: "DL-Grid"}, // New Delhi
+                {lat: 40.7128, lon: -74.0060, name: "NY-Grid"}, // New York
+                {lat: 51.5074, lon: -0.1278, name: "LN-Grid"}   // London
+            ];
+
+            hubs.forEach(hub => {
+                for (let i = 0; i < 8; i++) {
+                    const offsetLat = hub.lat + (Math.random() - 0.5) * 0.4;
+                    const offsetLon = hub.lon + (Math.random() - 0.5) * 0.4;
+                    
+                    transitDataSource.entities.add({
+                        position: Cesium.Cartesian3.fromDegrees(offsetLon, offsetLat, 1500 + (Math.random() * 3000)),
+                        point: {
+                            pixelSize: 6,
+                            color: Cesium.Color.fromCssColorString(Math.random() > 0.5 ? '#10b981' : '#22d3ee'),
+                            outlineColor: Cesium.Color.BLACK,
+                            outlineWidth: 1
+                        },
+                        label: {
+                            text: `${hub.name}-${Math.floor(Math.random()*900+100)}`,
+                            font: '10px monospace',
+                            fillColor: Cesium.Color.WHITE,
+                            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                            outlineWidth: 1,
+                            verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                            pixelOffset: new Cesium.Cartesian2(0, -9)
+                        }
+                    });
+                }
+            });
+        }
+        generateSimulatedTransit();
+
+        // --- 3. Dynamic Tile Provider Layer Switching ---
+        function switchProvider(type) {
+            const layers = viewer.imageryLayers;
+            layers.removeAll();
+
+            // Clear selected tab styles
+            ['google', 'mappls', 'ventusky'].forEach(id => {
+                document.getElementById(`btn-${id}`).className = "px-4 py-2 text-xs font-semibold rounded-lg text-slate-300 hover:bg-slate-800 transition-all";
+            });
+            // Apply active class
+            document.getElementById(`btn-${type}`).className = "px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white transition-all";
+
+            if (type === 'google') {
+                // Map style mimicking Google Sat Imagery integration
+                layers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+                    url: 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}'
+                }));
+            } else if (type === 'mappls') {
+                // High contrast street grid layer layout mimicking detailed local data
+                layers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+                    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+                }));
+            } else if (type === 'ventusky') {
+                // Weather Radar/Temperature layout overlay emulation
+                layers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+                    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+                }));
+                layers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
+                    url: 'https://tile.rainviewer.com/v2/radar/1672531200/256/{z}/{x}/{y}/2/1_1.png'
+                }));
+            }
+        }
+
+        // --- 4. Interactive Immersive Dive Mechanism ---
+        function diveToCurrentLocation() {
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition((position) => {
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+
+                    // Execute camera dive into location
+                    viewer.camera.flyTo({
+                        destination: Cesium.Cartesian3.fromDegrees(lon, lat, 800.0), // Low altitude view
+                        orientation: {
+                            heading: Cesium.Math.toRadians(0.0),
+                            pitch: Cesium.Math.toRadians(-25.0), // Angular ground horizon focus
+                            roll: 0.0
+                        },
+                        duration: 3.5, // 3.5 seconds seamless drop speed
+                        complete: () => {
+                            // Display street-level contextual activation alert 
+                            alert(`Arrived at Coordinates: Lat ${lat.toFixed(4)}, Lon ${lon.toFixed(4)}. Handing over system viewport context to First-Person Engine layers.`);
+                        }
+                    });
+                }, () => {
+                    // Fallback configuration if permission denied (Defaulting to New Delhi Hub)
+                    viewer.camera.flyTo({
+                        destination: Cesium.Cartesian3.fromDegrees(77.2090, 28.6139, 1200.0),
+                        duration: 3
+                    });
+                });
+            }
+        }
+
+        // --- 5. Interactive Volumetric 3D Cloud Shading System ---
+        const cloudCollection = viewer.scene.primitives.add(new Cesium.CloudCollection());
+        function buildCloudLayer() {
+            for (let i = 0; i < 60; i++) {
+                cloudCollection.add({
+                    position: Cesium.Cartesian3.fromDegrees(77.2090 + (Math.random() - 0.5) * 5, 28.6139 + (Math.random() - 0.5) * 5, 4000.0),
+                    scale: new Cesium.Cartesian2(4500.0, 2200.0),
+                    maximumSize: new Cesium.Cartesian3(3000.0, 1500.0, 1000.0),
+                    slice: 0.3
+                });
+            }
+        }
+        buildCloudLayer();
+
+        document.getElementById('cloudToggle').addEventListener('change', (e) => {
+            cloudCollection.show = e.target.checked;
+        });
+
+        // --- 6. Custom Screen-Space Particle Matrix Canvas (3D Rain FX) ---
+        const canvas = document.getElementById('rainCanvas');
+        const ctx = canvas.getContext('2d');
+        let animationFrameId;
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        const dropCount = 140;
+        const rainDrops = [];
+        for (let i = 0; i < dropCount; i++) {
+            rainDrops.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                length: Math.random() * 25 + 15,
+                speed: Math.random() * 15 + 20,
+                opacity: Math.random() * 0.4 + 0.1
+            });
+        }
+
+        function renderRain() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // System dynamically hooks onto real-time structural camera pitch settings
+            const isZoomedIn = viewer.camera.positionCartographic.height < 50000;
+            const toggleChecked = document.getElementById('rainToggle').checked;
+
+            if (isZoomedIn && toggleChecked) {
+                ctx.strokeStyle = 'rgba(174, 219, 255, 0.6)';
+                ctx.lineWidth = 1.5;
+                
+                for (let i = 0; i < dropCount; i++) {
+                    const p = rainDrops[i];
+                    ctx.beginPath();
+                    ctx.globalAlpha = p.opacity;
+                    ctx.moveTo(p.x, p.y);
+                    ctx.lineTo(p.x - 2, p.y + p.length); // Slanted matrix velocity line fall
+                    ctx.stroke();
+
+                    p.y += p.speed;
+                    p.x -= 0.5;
+
+                    if (p.y > canvas.height) {
+                        p.y = -p.length;
+                        p.x = Math.random() * canvas.width;
+                    }
+                }
+            }
+            animationFrameId = requestAnimationFrame(renderRain);
+        }
+        renderRain();
+    </script>
+</body>
+</html>
